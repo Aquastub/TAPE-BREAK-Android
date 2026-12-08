@@ -7,6 +7,8 @@ package com.tapebreak.android
  * Each call accepts at most 16 frames to keep native and managed memory bounded.
  */
 internal object NativeBridge {
+    const val WIDTH = 754
+    const val HEIGHT = 480
     val isAvailable: Boolean
     val engineInfo: String
 
