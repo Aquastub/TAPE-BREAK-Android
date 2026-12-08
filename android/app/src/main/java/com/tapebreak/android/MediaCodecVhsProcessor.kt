@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.view.Surface
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -35,6 +36,8 @@ internal class MediaCodecVhsProcessor(
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
+        var inputPfd: ParcelFileDescriptor? = null
+        var outputPfd: ParcelFileDescriptor? = null
         var native: NativeBridge.VhsSession? = null
         var muxerStarted = false
         var encoderTrack = -1
@@ -45,7 +48,7 @@ internal class MediaCodecVhsProcessor(
         val pendingPts = ArrayDeque<Long>()
 
         try {
-            extractor.setDataSource(resolver.openAssetFileDescriptor(input, "r")!!.fileDescriptor)
+            inputPfd = resolver.openFileDescriptor(input, "r")\n                ?: throw IOException("Could not open input video")\n            extractor.setDataSource(inputPfd!!.fileDescriptor)
             var videoTrack = -1
             var sourceFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
