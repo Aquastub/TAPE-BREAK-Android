@@ -44,6 +44,7 @@ internal class MediaCodecVhsProcessor(
         var inputDone = false
         var decoderDone = false
         var encoderDone = false
+        var encoderInputEosQueued = false
         var frameRate = 30
         val pendingPts = ArrayDeque<Long>()
 
@@ -149,18 +150,23 @@ internal class MediaCodecVhsProcessor(
                                         muxer!!, { track -> encoderTrack = track; muxerStarted = true },
                                         { muxerStarted }, frameRate
                                     )
-                                    val inputIndex = encoder!!.dequeueInputBuffer(TIMEOUT_US)
-                                    if (inputIndex >= 0) {
-                                        encoder.getInputBuffer(inputIndex)?.clear()
-                                        encoder.queueInputBuffer(
-                                            inputIndex, 0, 0, lastPts + 1,
-                                            MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                        )
-                                    }
                                 }
                                 decoder.releaseOutputBuffer(outputIndex, false)
                                 madeProgress = true
                             }
+                        }
+                    }
+
+                    if (decoderDone && !encoderInputEosQueued) {
+                        val eosIndex = encoder!!.dequeueInputBuffer(TIMEOUT_US)
+                        if (eosIndex >= 0) {
+                            encoder.getInputBuffer(eosIndex)?.clear()
+                            encoder.queueInputBuffer(
+                                eosIndex, 0, 0, lastPts + 1,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            encoderInputEosQueued = true
+                            madeProgress = true
                         }
                     }
 
