@@ -15,8 +15,8 @@ Requirements: Android NDK, Rust stable, and `cargo-ndk`.
 ```sh
 cargo install cargo-ndk
 cargo ndk --manifest-path android/native/Cargo.toml \
-  --target arm64-v8a --platform 26 --release \
-  --out-dir android/app/src/main/jniLibs
+  --target arm64-v8a --platform 26 \
+  --out-dir android/app/src/main/jniLibs build --release
 ```
 
 For additional ABIs, repeat with `armeabi-v7a` and `x86_64`.
