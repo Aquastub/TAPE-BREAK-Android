@@ -48,3 +48,16 @@ The JNI bridge now exposes a stateful NTSC session:
 - Call `close()` when finished to release the native session.
 
 The native API expects the engine's active NTSC raster (754x480), not arbitrary camera or source dimensions. A media decoder/resizer must convert frames to that raster before submission. This JNI layer is a processing primitive, not yet a complete file-to-file video pipeline; audio, MediaCodec integration, progress reporting, cancellation, and export are still pending.
+
+## MediaCodec video export milestone
+
+The app now has a file-to-file video processing path:
+
+1. Select an input video with the Storage Access Framework.
+2. Select an MP4 destination.
+3. MediaExtractor reads the selected video track and MediaCodec decodes it.
+4. Decoded YUV images are converted to RGB24 and resized to 754x480.
+5. RGB frames are streamed one at a time through the native NTSC VHS session.
+6. Returned frames are converted to flexible YUV input images and encoded as H.264 in an MP4 container.
+
+**Current limitations:** this first export path is video-only. It does not copy or process audio, apply source rotation metadata, or offer a live preview. Codec/device compatibility varies; a device that cannot expose decoder YUV images or flexible YUV encoder input will report an export error. Processing runs on a worker thread and reports progress. The native engine and Android ARM64 build still require successful CI and on-device validation before this can be called a working release.
