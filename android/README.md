@@ -14,9 +14,9 @@ Requirements: Android NDK, Rust stable, and `cargo-ndk`.
 
 ```sh
 cargo install cargo-ndk
-cargo ndk --manifest-path android/native/Cargo.toml \
-  --target arm64-v8a --platform 26 \
-  --out-dir android/app/src/main/jniLibs build --release
+cd android/native
+cargo ndk --target arm64-v8a --platform 26 \
+  --out-dir ../app/src/main/jniLibs build --release
 ```
 
 For additional ABIs, repeat with `armeabi-v7a` and `x86_64`.
@@ -37,3 +37,14 @@ The Rust library must be built first so Gradle can package the matching `jniLibs
 2. Add versioned JNI calls for session creation, frame input/output, and cancellation.
 3. Implement bounded MediaCodec decode/encode queues; use content URIs rather than filesystem paths.
 4. Add audio processing and export finalization.
+
+## Native session API
+
+The JNI bridge now exposes a stateful NTSC session:
+
+- `NativeBridge.createSession()` creates a Rust `vhsphys_core::ntsc::pipeline::Session`.
+- `VhsSession.process(rgb24Frames, frameCount, finish)` accepts up to 16 tightly packed RGB24 frames per call and returns zero or more processed RGB24 frames.
+- The final call must set `finish = true` so the engine can flush its temporal look-ahead.
+- Call `close()` when finished to release the native session.
+
+The native API expects the engine's active NTSC raster (754x480), not arbitrary camera or source dimensions. A media decoder/resizer must convert frames to that raster before submission. This JNI layer is a processing primitive, not yet a complete file-to-file video pipeline; audio, MediaCodec integration, progress reporting, cancellation, and export are still pending.
