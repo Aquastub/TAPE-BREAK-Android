@@ -39,8 +39,8 @@ jobs:
       - name: Build Rust JNI library
         run: |
           cargo ndk --manifest-path android/native/Cargo.toml \
-            --target arm64-v8a --platform 26 --release \
-            --out-dir android/app/src/main/jniLibs
+            --target arm64-v8a --platform 26 \
+            --out-dir android/app/src/main/jniLibs build --release
 
       - name: Assemble debug APK
         run: gradle -p android assembleDebug
