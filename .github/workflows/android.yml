@@ -1,0 +1,51 @@
+name: Android debug build
+
+on:
+  push:
+    branches: ["android-port"]
+    paths:
+      - "android/**"
+      - "crates/vhsphys-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - "crates/vhsphys-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+jobs:
+  android-arm64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Rust JNI library
+        run: |
+          cargo ndk --manifest-path android/native/Cargo.toml \
+            --target arm64-v8a --platform 26 --release \
+            --out-dir android/app/src/main/jniLibs
+
+      - name: Assemble debug APK
+        run: gradle -p android assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tapebreak-android-arm64-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
