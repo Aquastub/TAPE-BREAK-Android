@@ -44,6 +44,7 @@ jobs:
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
@@ -51,8 +52,8 @@ jobs:
       - name: Build Rust JNI library
         working-directory: android/native
         run: |
-          cargo ndk --target arm64-v8a --platform 26 \
-            --out-dir ../app/src/main/jniLibs build --release
+          cargo ndk -t arm64-v8a -p 26 \
+            -o ../app/src/main/jniLibs build --release
 
       - name: Assemble debug APK
         run: gradle -p android assembleDebug
