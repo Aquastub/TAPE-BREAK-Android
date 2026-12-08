@@ -4,15 +4,25 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private lateinit var selectedMedia: TextView
     private lateinit var engineStatus: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var render: Button
+    private val worker = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var selectedUri: Uri? = null
+    private var isProcessing = false
 
     @Suppress("DEPRECATION")
     private fun chooseVideo() {
@@ -24,23 +34,70 @@ class MainActivity : Activity() {
         startActivityForResult(intent, REQUEST_VIDEO)
     }
 
-    @Deprecated("Legacy result callback retained to avoid adding an AndroidX Activity dependency to the shell.")
+    private fun chooseOutput() {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "video/mp4"
+            putExtra(Intent.EXTRA_TITLE, "TAPE_BREAK_export.mp4")
+        }
+        startActivityForResult(intent, REQUEST_OUTPUT)
+    }
+
+    @Deprecated("Uses platform document intents; no AndroidX Activity dependency is required.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_VIDEO && resultCode == RESULT_OK) {
-            val uri: Uri = data?.data ?: return
-            try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: SecurityException) {
-                // Some document providers grant only a temporary read permission.
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (requestCode) {
+            REQUEST_VIDEO -> {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                    // A provider may grant a temporary permission only.
+                }
+                selectedUri = uri
+                selectedMedia.text = "Selected: ${uri.lastPathSegment ?: "video"}"
+                render.isEnabled = NativeBridge.isAvailable && !isProcessing
             }
-            selectedMedia.text = "Selected: ${uri.lastPathSegment ?: "video"}"
+            REQUEST_OUTPUT -> startProcessing(uri)
+        }
+    }
+
+    private fun startProcessing(output: Uri) {
+        val input = selectedUri ?: return
+        if (!NativeBridge.isAvailable || isProcessing) return
+        isProcessing = true
+        render.isEnabled = false
+        progress.visibility = ProgressBar.VISIBLE
+        progress.progress = 0
+        engineStatus.text = "Preparing video pipeline…"
+        worker.execute {
+            try {
+                MediaCodecVhsProcessor(
+                    context = this,
+                    onProgress = { value ->
+                        mainHandler.post { progress.progress = (value * 100).toInt() }
+                    }
+                ).process(input, output)
+                mainHandler.post {
+                    engineStatus.text = "Export complete. Video-only MP4 saved."
+                }
+            } catch (error: Exception) {
+                mainHandler.post {
+                    engineStatus.text = "Export failed: ${error.message ?: error.javaClass.simpleName}"
+                }
+            } finally {
+                mainHandler.post {
+                    isProcessing = false
+                    progress.visibility = ProgressBar.GONE
+                    render.isEnabled = selectedUri != null && NativeBridge.isAvailable
+                }
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -67,7 +124,7 @@ class MainActivity : Activity() {
             text = if (NativeBridge.isAvailable) {
                 "Native bridge loaded\n${NativeBridge.engineInfo}"
             } else {
-                "Native bridge not packaged yet.\nThis build is the Android UI shell only."
+                "Native bridge not packaged yet. Build the ARM64 native library first."
             }
             textSize = 13f
             setTextColor(0xFFB0B6C0.toInt())
@@ -84,21 +141,39 @@ class MainActivity : Activity() {
                 if (intent.resolveActivity(packageManager) != null) startActivity(intent)
             }
         }
-        val render = Button(this).apply {
+        render = Button(this).apply {
             text = "PROCESS VHS"
-            isEnabled = false
+            isEnabled = NativeBridge.isAvailable
+            setOnClickListener { chooseOutput() }
+        }
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = ProgressBar.GONE
+        }
+        val note = TextView(this).apply {
+            text = "First export milestone: video only. Audio passthrough and rotation handling are not included yet."
+            textSize = 11f
+            setTextColor(0xFFB0B6C0.toInt())
+            setPadding(0, 16, 0, 0)
         }
 
-        listOf(title, subtitle, selectedMedia, choose, camera, render, engineStatus).forEach {
+        listOf(title, subtitle, selectedMedia, choose, camera, render, progress, engineStatus, note).forEach {
             root.addView(it, ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ))
         }
         setContentView(root)
+        render.isEnabled = NativeBridge.isAvailable && selectedUri != null
+    }
+
+    override fun onDestroy() {
+        worker.shutdownNow()
+        super.onDestroy()
     }
 
     companion object {
         private const val REQUEST_VIDEO = 4101
+        private const val REQUEST_OUTPUT = 4102
     }
 }
