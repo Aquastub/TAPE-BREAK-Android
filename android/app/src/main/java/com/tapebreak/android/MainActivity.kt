@@ -13,16 +13,27 @@ import android.widget.TextView
 class MainActivity : Activity() {
     private lateinit var selectedMedia: TextView
     private lateinit var engineStatus: TextView
-    private var selectedUri: Uri? = null
 
-    private val openVideo = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            selectedUri = uri
+    @Suppress("DEPRECATION")
+    private fun chooseVideo() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "video/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(intent, REQUEST_VIDEO)
+    }
+
+    @Deprecated("Legacy result callback retained to avoid adding an AndroidX Activity dependency to the shell.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_VIDEO && resultCode == RESULT_OK) {
+            val uri: Uri = data?.data ?: return
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+                // Some document providers grant only a temporary read permission.
+            }
             selectedMedia.text = "Selected: ${uri.lastPathSegment ?: "video"}"
         }
     }
@@ -36,7 +47,6 @@ class MainActivity : Activity() {
             setPadding(28, 36, 28, 28)
             setBackgroundColor(0xFF101216.toInt())
         }
-
         val title = TextView(this).apply {
             text = "TAPE//BREAK"
             textSize = 28f
@@ -65,7 +75,7 @@ class MainActivity : Activity() {
         }
         val choose = Button(this).apply {
             text = "IMPORT VIDEO"
-            setOnClickListener { openVideo.launch(arrayOf("video/*")) }
+            setOnClickListener { chooseVideo() }
         }
         val camera = Button(this).apply {
             text = "OPEN CAMERA"
@@ -77,9 +87,6 @@ class MainActivity : Activity() {
         val render = Button(this).apply {
             text = "PROCESS VHS"
             isEnabled = false
-            setOnClickListener {
-                // Enabled only after a streaming native session and media pipeline exist.
-            }
         }
 
         listOf(title, subtitle, selectedMedia, choose, camera, render, engineStatus).forEach {
@@ -89,5 +96,9 @@ class MainActivity : Activity() {
             ))
         }
         setContentView(root)
+    }
+
+    companion object {
+        private const val REQUEST_VIDEO = 4101
     }
 }
