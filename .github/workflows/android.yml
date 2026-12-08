@@ -27,6 +27,11 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - uses: android-actions/setup-android@v3
 
       - uses: gradle/actions/setup-gradle@v4
