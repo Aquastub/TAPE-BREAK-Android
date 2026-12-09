@@ -33,14 +33,18 @@ const FM_SINE_BITS: usize = 14;
 const FM_SINE_LEN: usize = 1 << FM_SINE_BITS;
 static FM_SINE_TABLE: OnceLock<Box<[f32]>> = OnceLock::new();
 
-#[inline(always)]
-fn fm_sine(phase: f64) -> f32 {
-    let table = FM_SINE_TABLE.get_or_init(|| {
+#[inline]
+fn fm_sine_table() -> &'static [f32] {
+    FM_SINE_TABLE.get_or_init(|| {
         (0..FM_SINE_LEN)
             .map(|i| (-PI + (2.0 * PI * i as f64 / FM_SINE_LEN as f64)).sin() as f32)
             .collect::<Vec<_>>()
             .into_boxed_slice()
-    });
+    })
+}
+
+#[inline(always)]
+fn fm_sine(table: &[f32], phase: f64) -> f32 {
     let position = (phase + PI) * (FM_SINE_LEN as f64 / (2.0 * PI));
     let whole = position as usize;
     let fraction = (position - whole as f64) as f32;
@@ -358,6 +362,7 @@ pub fn record_track(src: &dyn VideoSource, p: &RecordParams, parity: usize, g0: 
     let mut y_p = Vec::with_capacity(piece_cap);
     let mut fm_p = Vec::with_capacity(piece_cap);
 
+    let sine_table = fm_sine_table();
     let mut r0 = 0usize;
     while r0 < total_rf {
         let r1 = (r0 + RECORD_PIECE_RF).min(total_rf);
@@ -384,7 +389,7 @@ pub fn record_track(src: &dyn VideoSource, p: &RecordParams, parity: usize, g0: 
             if phase > PI {
                 phase -= 2.0 * PI;
             }
-            fm_p.push(fm_sine(phase));
+            fm_p.push(fm_sine(sine_table, phase));
         }
         hpf.process(&mut fm_p);
 
@@ -441,7 +446,7 @@ mod tests {
     fn fm_sine_table_tracks_standard_sine() {
         for i in 0..100_000 {
             let phase = -PI + (2.0 * PI * i as f64 / 100_000.0);
-            let error = (fm_sine(phase) as f64 - phase.sin()).abs();
+            let error = (fm_sine(fm_sine_table(), phase) as f64 - phase.sin()).abs();
             assert!(error < 2.0e-7, "phase={phase}, error={error}");
         }
     }
