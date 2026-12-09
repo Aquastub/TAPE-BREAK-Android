@@ -137,8 +137,7 @@ class MainActivity : Activity() {
         val camera = Button(this).apply {
             text = "OPEN CAMERA"
             setOnClickListener {
-                val intent = Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE)
-                if (intent.resolveActivity(packageManager) != null) startActivity(intent)
+                startActivity(Intent(this, CameraActivity::class.java))
             }
         }
         render = Button(this).apply {
