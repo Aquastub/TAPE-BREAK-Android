@@ -73,14 +73,26 @@ pub fn render_pulses(
         if tt < -skip || tt > n as f64 + skip {
             continue;
         }
-        let mag = Controls::at(&ctl.mag, tt);
-        let w = lateral.map_or(1.0, |l| Controls::at(l, tt));
+        // All control lanes share the same STRIDE and length. Calculate the interpolation
+        // position once per transition instead of repeating the f64 coordinate work for each lane.
+        let x = (tt / STRIDE as f64).max(0.0);
+        let control_i = (x as usize).min(ctl.mag.len() - 2);
+        let control_f = (x - control_i as f64) as f32;
+        let mag = ctl.mag[control_i]
+            + (ctl.mag[control_i + 1] - ctl.mag[control_i]) * control_f;
+        let w = lateral.map_or(1.0, |lane| {
+            lane[control_i] + (lane[control_i + 1] - lane[control_i]) * control_f
+        });
         let amp = 2.0 * t.s as f32 * mag * w;
         if amp == 0.0 {
             continue;
         }
-        let tc = tt + Controls::at(&ctl.warp, tt) as f64;
-        let h = (h0 + Controls::at(&ctl.dd, tt) as f64 / UM_PER_SAMPLE) as f32;
+        let warp = ctl.warp[control_i]
+            + (ctl.warp[control_i + 1] - ctl.warp[control_i]) * control_f;
+        let spacing = ctl.dd[control_i]
+            + (ctl.dd[control_i + 1] - ctl.dd[control_i]) * control_f;
+        let tc = tt + warp as f64;
+        let h = (h0 + spacing as f64 / UM_PER_SAMPLE) as f32;
         let r = ((8.0 * h) as i64).clamp(r_min, r_max);
         // The pulse centre as a whole sample and a fraction, so the distance of each sample from it is
         // exact however far along the track the pulse lies.
