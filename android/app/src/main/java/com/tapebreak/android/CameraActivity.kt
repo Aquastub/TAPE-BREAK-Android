@@ -230,64 +230,39 @@ class CameraActivity : ComponentActivity() {
      * CameraX supplies YUV frames. Convert each frame to the engine's NTSC raster,
      * feed the persistent native session, then show the returned (look-ahead delayed) frame.
      */
+    /**
+     * CameraX YUV planes are copied to reusable staging buffers and sent to the
+     * GPU preview. The fragment shader performs YUV conversion and the live VHS
+     * treatment; the full Rust engine remains in the export pipeline.
+     */
     private fun processLiveFrame(proxy: ImageProxy) {
-        if (!NativeBridge.isAvailable) {
-            proxy.close()
-            return
-        }
         val rotation = proxy.imageInfo.rotationDegrees
-        val conversionStart = SystemClock.elapsedRealtimeNanos()
-        val rgb = try {
-            imageProxyToRgb24(proxy, liveRgbBuffer)
-        } catch (error: Exception) {
-            proxy.close()
-            runOnUiThread { status.text = "Live frame conversion failed: ${error.message}" }
-            return
-        }
-        val conversionNanos = SystemClock.elapsedRealtimeNanos() - conversionStart
-        proxy.close()
-
+        val uploadStart = SystemClock.elapsedRealtimeNanos()
         try {
-            if (resetVhsSession) {
-                liveSession?.close()
-                liveSession = NativeBridge.createSession()
-                resetVhsSession = false
-            }
-            val nativeStart = SystemClock.elapsedRealtimeNanos()
-            val output = liveSession!!.process(rgb, 1, false)
-            val nativeNanos = SystemClock.elapsedRealtimeNanos() - nativeStart
-            val frameBytes = NativeBridge.WIDTH * NativeBridge.HEIGHT * 3
-            if (output.size >= frameBytes) {
-                val displayStart = SystemClock.elapsedRealtimeNanos()
-                vhsPreviewView.submitFrame(output, output.size - frameBytes, rotation, frontCamera)
-                val displayNanos = SystemClock.elapsedRealtimeNanos() - displayStart
-                // Keep UI work out of the per-frame hot path. Publish one FPS update per second.
-                val now = SystemClock.elapsedRealtime()
-                if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
-                fpsFrameCount++
-                conversionNanosTotal += conversionNanos
-                nativeNanosTotal += nativeNanos
-                displayNanosTotal += displayNanos
-                val elapsed = now - fpsWindowStartMs
-                if (elapsed >= 1000L) {
-                    val samples = fpsFrameCount.coerceAtLeast(1)
-                    val fps = fpsFrameCount * 1000f / elapsed
-                    val conversionMs = conversionNanosTotal / samples / 1_000_000f
-                    val nativeMs = nativeNanosTotal / samples / 1_000_000f
-                    val displayMs = displayNanosTotal / samples / 1_000_000f
-                    fpsFrameCount = 0
-                    conversionNanosTotal = 0L
-                    nativeNanosTotal = 0L
-                    displayNanosTotal = 0L
-                    fpsWindowStartMs = now
-                    runOnUiThread {
-                        status.text = "LIVE VHS • ${String.format(Locale.US, "%.1f", fps)} FPS | YUV ${String.format(Locale.US, "%.0f", conversionMs)}ms • VHS ${String.format(Locale.US, "%.0f", nativeMs)}ms • UI ${String.format(Locale.US, "%.0f", displayMs)}ms"
-                    }
-                }
-            }
+            vhsPreviewView.submitFrame(proxy, rotation, frontCamera)
         } catch (error: Exception) {
             runOnUiThread {
-                status.text = "Live VHS failed: ${error.message ?: error.javaClass.simpleName}"
+                status.text = "Live GPU preview failed: ${error.message ?: error.javaClass.simpleName}"
+            }
+        } finally {
+            proxy.close()
+        }
+        val uploadNanos = SystemClock.elapsedRealtimeNanos() - uploadStart
+
+        val now = SystemClock.elapsedRealtime()
+        if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
+        fpsFrameCount++
+        conversionNanosTotal += uploadNanos
+        val elapsed = now - fpsWindowStartMs
+        if (elapsed >= 1000L) {
+            val samples = fpsFrameCount.coerceAtLeast(1)
+            val fps = fpsFrameCount * 1000f / elapsed
+            val uploadMs = conversionNanosTotal / samples / 1_000_000f
+            fpsFrameCount = 0
+            conversionNanosTotal = 0L
+            fpsWindowStartMs = now
+            runOnUiThread {
+                status.text = "LIVE VHS GPU • ${String.format(Locale.US, "%.1f", fps)} FPS | Upload ${String.format(Locale.US, "%.1f", uploadMs)}ms"
             }
         }
     }
