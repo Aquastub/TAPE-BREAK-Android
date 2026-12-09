@@ -26,6 +26,29 @@ const RECORD_PIECE_RF: usize = 3 * RF_PER_LINE;
 /// Newton iterations used to refine the Catmull-Rom crossing time of a magnetisation reversal.
 const NEWTON_STEPS: usize = 2;
 
+// A high-resolution interpolated carrier table avoids a libm sine call for every RF sample.
+// The 16K table plus linear interpolation keeps the oscillator error below f32 output precision
+// for practical purposes while retaining the original f64 phase accumulator.
+const FM_SINE_BITS: usize = 14;
+const FM_SINE_LEN: usize = 1 << FM_SINE_BITS;
+static FM_SINE_TABLE: OnceLock<Box<[f32]>> = OnceLock::new();
+
+#[inline(always)]
+fn fm_sine(phase: f64) -> f32 {
+    let table = FM_SINE_TABLE.get_or_init(|| {
+        (0..FM_SINE_LEN)
+            .map(|i| (-PI + (2.0 * PI * i as f64 / FM_SINE_LEN as f64)).sin() as f32)
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+    let position = (phase + PI) * (FM_SINE_LEN as f64 / (2.0 * PI));
+    let whole = position as usize;
+    let fraction = (position - whole as f64) as f32;
+    let i0 = whole & (FM_SINE_LEN - 1);
+    let i1 = (i0 + 1) & (FM_SINE_LEN - 1);
+    table[i0] + (table[i1] - table[i0]) * fraction
+}
+
 /// One magnetisation reversal on tape.
 #[derive(Clone, Copy, Debug)]
 pub struct Transition {
@@ -361,7 +384,7 @@ pub fn record_track(src: &dyn VideoSource, p: &RecordParams, parity: usize, g0: 
             if phase > PI {
                 phase -= 2.0 * PI;
             }
-            fm_p.push(phase.sin() as f32);
+            fm_p.push(fm_sine(phase));
         }
         hpf.process(&mut fm_p);
 
@@ -413,6 +436,15 @@ pub fn record_track(src: &dyn VideoSource, p: &RecordParams, parity: usize, g0: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fm_sine_table_tracks_standard_sine() {
+        for i in 0..100_000 {
+            let phase = -PI + (2.0 * PI * i as f64 / 100_000.0);
+            let error = (fm_sine(phase) as f64 - phase.sin()).abs();
+            assert!(error < 2.0e-7, "phase={phase}, error={error}");
+        }
+    }
     use crate::standard::TvStandard;
 
     /// These tests pin the figures of the 525-line format; the other engine runs the same
