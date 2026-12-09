@@ -56,7 +56,8 @@ class CameraActivity : ComponentActivity() {
     @Volatile private var frontCamera = false
     private var flashOn = false
     private var fpsWindowStartMs = 0L
-    private var fpsFrameCount = 0
+    private var fpsLastRenderedFrames = 0
+    private var uploadSampleCount = 0
     private var conversionNanosTotal = 0L
 
     private val cameraPermission =
@@ -227,15 +228,20 @@ class CameraActivity : ComponentActivity() {
         val uploadNanos = SystemClock.elapsedRealtimeNanos() - uploadStart
 
         val now = SystemClock.elapsedRealtime()
-        if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
-        fpsFrameCount++
+        if (fpsWindowStartMs == 0L) {
+            fpsWindowStartMs = now
+            fpsLastRenderedFrames = vhsPreviewView.renderedFrameCount()
+        }
+        uploadSampleCount++
         conversionNanosTotal += uploadNanos
         val elapsed = now - fpsWindowStartMs
         if (elapsed >= 1000L) {
-            val samples = fpsFrameCount.coerceAtLeast(1)
-            val fps = fpsFrameCount * 1000f / elapsed
+            val samples = uploadSampleCount.coerceAtLeast(1)
+            val rendered = vhsPreviewView.renderedFrameCount()
+            val fps = (rendered - fpsLastRenderedFrames).coerceAtLeast(0) * 1000f / elapsed
             val uploadMs = conversionNanosTotal / samples / 1_000_000f
-            fpsFrameCount = 0
+            uploadSampleCount = 0
+            fpsLastRenderedFrames = rendered
             conversionNanosTotal = 0L
             fpsWindowStartMs = now
             runOnUiThread {
