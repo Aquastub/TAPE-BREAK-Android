@@ -49,7 +49,8 @@ internal class MediaCodecVhsProcessor(
         val pendingPts = ArrayDeque<Long>()
 
         try {
-            inputPfd = resolver.openFileDescriptor(input, "r")\n                ?: throw IOException("Could not open input video")\n            extractor.setDataSource(inputPfd!!.fileDescriptor)
+            inputPfd = resolver.openFileDescriptor(input, "r")
+                ?: throw IOException("Could not open input video")\n            extractor.setDataSource(inputPfd!!.fileDescriptor)
             var videoTrack = -1
             var sourceFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
