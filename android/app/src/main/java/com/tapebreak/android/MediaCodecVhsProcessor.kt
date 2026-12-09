@@ -50,7 +50,8 @@ internal class MediaCodecVhsProcessor(
 
         try {
             inputPfd = resolver.openFileDescriptor(input, "r")
-                ?: throw IOException("Could not open input video")\n            extractor.setDataSource(inputPfd!!.fileDescriptor)
+                ?: throw IOException("Could not open input video")
+            extractor.setDataSource(inputPfd!!.fileDescriptor)
             var videoTrack = -1
             var sourceFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
