@@ -599,16 +599,25 @@ impl Session {
 
     /// Queue an input frame (must be ACTIVE_W x ACTIVE_H RGB).
     pub fn push(&mut self, f: &Frame) {
+        self.push_owned(f.clone());
+    }
+
+    /// Queue an owned input frame without cloning its RGB buffer.
+    ///
+    /// This is useful for native hosts that already own the decoded frame bytes. When there is
+    /// no camera tube, ownership moves directly into the pending input queue.
+    pub fn push_owned(&mut self, f: Frame) {
         self.update_camera_iris();
-        let bb = match self.camera.as_mut() {
-            Some(camera) => camera.encode_baseband(f),
-            None => {
-                self.pending_inputs.push(PendingInput::Picture(f.clone()));
-                self.pushed += 1;
-                return;
+        match self.camera.as_mut() {
+            Some(camera) => {
+                let bb = camera.encode_baseband(&f);
+                self.push_baseband(bb);
             }
-        };
-        self.push_baseband(bb);
+            None => {
+                self.pending_inputs.push(PendingInput::Picture(f));
+                self.pushed += 1;
+            }
+        }
     }
 
     /// Queue two consecutive fields (sampled at t0 and t1 = t0 + 1/field_rate) as one
