@@ -3,19 +3,24 @@ package com.tapebreak.android
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.graphics.ImageFormat
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
+import android.util.Size
 import android.view.Gravity
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
@@ -26,21 +31,29 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class CameraActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
+    private lateinit var vhsPreviewView: VhsPreviewView
     private lateinit var status: TextView
     private lateinit var photoButton: Button
     private lateinit var recordButton: Button
     private lateinit var flashButton: Button
     private lateinit var processButton: Button
+    private val liveExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    @Volatile private var resetVhsSession = true
+    private var liveSession: NativeBridge.VhsSession? = null
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
     private var videoCapture: VideoCapture<Recorder>? = null
+    private var imageAnalysis: ImageAnalysis? = null
     private var recording: androidx.camera.video.Recording? = null
     private var lastVideoUri: Uri? = null
     private var frontCamera = false
@@ -78,8 +91,9 @@ class CameraActivity : ComponentActivity() {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
+        vhsPreviewView = VhsPreviewView(this)
         status = TextView(this).apply {
-            text = "Starting built-in camera…"
+            text = "Starting live VHS camera…"
             gravity = Gravity.CENTER
             textSize = 13f
             setTextColor(0xFFFFFFFF.toInt())
@@ -133,10 +147,15 @@ class CameraActivity : ComponentActivity() {
             addView(processButton)
             addView(backButton)
         }
+        val previewStack = FrameLayout(this).apply {
+            setBackgroundColor(0xFF000000.toInt())
+            addView(previewView, FrameLayout.LayoutParams(-1, -1))
+            addView(vhsPreviewView, FrameLayout.LayoutParams(-1, -1))
+        }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xFF101216.toInt())
-            addView(previewView, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(previewStack, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(controls)
         })
 
@@ -156,7 +175,9 @@ class CameraActivity : ComponentActivity() {
     private fun bindCamera() {
         val cameraProvider = provider ?: return
         try {
+            imageAnalysis?.clearAnalyzer()
             cameraProvider.unbindAll()
+            resetVhsSession = true
             val selector = if (frontCamera) CameraSelector.DEFAULT_FRONT_CAMERA
                 else CameraSelector.DEFAULT_BACK_CAMERA
             val preview = Preview.Builder().build().also {
@@ -169,13 +190,110 @@ class CameraActivity : ComponentActivity() {
                 .setQualitySelector(QualitySelector.from(Quality.SD))
                 .build()
             videoCapture = VideoCapture.withOutput(recorder)
-            camera = cameraProvider.bindToLifecycle(this, selector, preview, imageCapture, videoCapture)
+            imageAnalysis = ImageAnalysis.Builder()
+                .setTargetResolution(Size(640, 480))
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+                .also { analysis ->
+                    analysis.setAnalyzer(liveExecutor) { image -> processLiveFrame(image) }
+                }
+
+            camera = cameraProvider.bindToLifecycle(
+                this, selector, preview, imageCapture, videoCapture, imageAnalysis
+            )
             camera?.cameraControl?.enableTorch(flashOn && !frontCamera)
             flashButton.isEnabled = !frontCamera && camera?.cameraInfo?.hasFlashUnit() == true
-            status.text = if (frontCamera) "FRONT CAMERA • READY" else "REAR CAMERA • READY"
+            status.text = if (NativeBridge.isAvailable) {
+                "LIVE VHS • initializing physical tape engine…"
+            } else {
+                "Native VHS engine unavailable."
+            }
         } catch (error: Exception) {
             status.text = "Camera unavailable: ${error.message ?: "unknown error"}"
         }
+    }
+
+    /**
+     * CameraX supplies YUV frames. Convert each frame to the engine's NTSC raster,
+     * feed the persistent native session, then show the returned (look-ahead delayed) frame.
+     */
+    private fun processLiveFrame(proxy: ImageProxy) {
+        if (!NativeBridge.isAvailable) {
+            proxy.close()
+            return
+        }
+        val rotation = proxy.imageInfo.rotationDegrees
+        val rgb = try {
+            imageProxyToRgb24(proxy)
+        } catch (error: Exception) {
+            proxy.close()
+            runOnUiThread { status.text = "Live frame conversion failed: ${error.message}" }
+            return
+        }
+        proxy.close()
+
+        try {
+            if (resetVhsSession) {
+                liveSession?.close()
+                liveSession = NativeBridge.createSession()
+                resetVhsSession = false
+            }
+            val output = liveSession!!.process(rgb, 1, false)
+            val frameBytes = NativeBridge.WIDTH * NativeBridge.HEIGHT * 3
+            if (output.size >= frameBytes) {
+                val lastFrame = output.copyOfRange(output.size - frameBytes, output.size)
+                vhsPreviewView.submitFrame(lastFrame, rotation, frontCamera)
+                runOnUiThread {
+                    if (status.text.toString().startsWith("LIVE VHS")) {
+                        status.text = "LIVE VHS • physical engine active"
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            runOnUiThread {
+                status.text = "Live VHS failed: ${error.message ?: error.javaClass.simpleName}"
+            }
+        }
+    }
+
+    private fun imageProxyToRgb24(proxy: ImageProxy): ByteArray {
+        require(proxy.format == ImageFormat.YUV_420_888) { "Camera did not provide YUV_420_888" }
+        val width = NativeBridge.WIDTH
+        val height = NativeBridge.HEIGHT
+        val crop = proxy.cropRect
+        val yPlane = proxy.planes[0]
+        val uPlane = proxy.planes[1]
+        val vPlane = proxy.planes[2]
+        val out = ByteArray(width * height * 3)
+        var dst = 0
+
+        for (row in 0 until height) {
+            val sy = crop.top + (row.toLong() * crop.height() / height).toInt()
+            for (col in 0 until width) {
+                val sx = crop.left + (col.toLong() * crop.width() / width).toInt()
+                val yy = planeSample(yPlane.buffer, yPlane.rowStride, yPlane.pixelStride, sx, sy)
+                val uu = planeSample(uPlane.buffer, uPlane.rowStride, uPlane.pixelStride, sx / 2, sy / 2)
+                val vv = planeSample(vPlane.buffer, vPlane.rowStride, vPlane.pixelStride, sx / 2, sy / 2)
+                val c = (yy - 16).coerceAtLeast(0)
+                val d = uu - 128
+                val e = vv - 128
+                out[dst++] = ((298 * c + 409 * e + 128) shr 8).coerceIn(0, 255).toByte()
+                out[dst++] = ((298 * c - 100 * d - 208 * e + 128) shr 8).coerceIn(0, 255).toByte()
+                out[dst++] = ((298 * c + 516 * d + 128) shr 8).coerceIn(0, 255).toByte()
+            }
+        }
+        return out
+    }
+
+    private fun planeSample(
+        buffer: ByteBuffer,
+        rowStride: Int,
+        pixelStride: Int,
+        x: Int,
+        y: Int
+    ): Int {
+        val index = buffer.position() + y * rowStride + x * pixelStride
+        return buffer.get(index).toInt() and 0xff
     }
 
     private fun takePhoto() {
@@ -191,7 +309,7 @@ class CameraActivity : ComponentActivity() {
         capture.takePicture(options, ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                    status.text = "Photo saved in Pictures/TAPE-BREAK."
+                    status.text = "Photo saved. Live VHS preview is active."
                 }
                 override fun onError(exception: ImageCaptureException) {
                     status.text = "Photo failed: ${exception.message}"
@@ -221,7 +339,7 @@ class CameraActivity : ComponentActivity() {
                 when (event) {
                     is VideoRecordEvent.Start -> {
                         recordButton.text = "■ STOP"
-                        status.text = "RECORDING • VIDEO"
+                        status.text = "REC • VHS preview active (source recording)"
                     }
                     is VideoRecordEvent.Finalize -> {
                         recording = null
@@ -230,7 +348,7 @@ class CameraActivity : ComponentActivity() {
                         if (!event.hasError()) {
                             lastVideoUri = event.outputResults.outputUri
                             processButton.isEnabled = lastVideoUri != null
-                            status.text = "Video saved. Process it to create a VHS export."
+                            status.text = "Source video saved. Use PROCESS LAST VIDEO for VHS export."
                         } else {
                             status.text = "Recording failed (code ${event.error})."
                         }
@@ -243,8 +361,13 @@ class CameraActivity : ComponentActivity() {
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
     override fun onDestroy() {
-        recording?.stop()
+        imageAnalysis?.clearAnalyzer()
         provider?.unbindAll()
+        liveExecutor.execute {
+            liveSession?.close()
+            liveSession = null
+        }
+        liveExecutor.shutdown()
         super.onDestroy()
     }
 }
