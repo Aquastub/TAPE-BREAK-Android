@@ -3,7 +3,6 @@ package com.tapebreak.android
 import android.Manifest
 import android.content.ContentValues
 import android.content.pm.PackageManager
-import android.graphics.ImageFormat
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -32,7 +31,6 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,15 +46,6 @@ class CameraActivity : ComponentActivity() {
     private lateinit var flashButton: Button
     private lateinit var processButton: Button
     private val liveExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    @Volatile private var resetVhsSession = true
-    private val liveRgbBuffer = ByteArray(NativeBridge.WIDTH * NativeBridge.HEIGHT * 3)
-    private val yXOffsets = IntArray(NativeBridge.WIDTH)
-    private val chromaXOffsets = IntArray(NativeBridge.WIDTH)
-    private var cachedCropLeft = -1
-    private var cachedCropTop = -1
-    private var cachedCropWidth = -1
-    private var cachedCropHeight = -1
-    private var liveSession: NativeBridge.VhsSession? = null
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
@@ -69,8 +58,6 @@ class CameraActivity : ComponentActivity() {
     private var fpsWindowStartMs = 0L
     private var fpsFrameCount = 0
     private var conversionNanosTotal = 0L
-    private var nativeNanosTotal = 0L
-    private var displayNanosTotal = 0L
 
     private val cameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -190,7 +177,6 @@ class CameraActivity : ComponentActivity() {
         try {
             imageAnalysis?.clearAnalyzer()
             cameraProvider.unbindAll()
-            resetVhsSession = true
             val selector = if (frontCamera) CameraSelector.DEFAULT_FRONT_CAMERA
                 else CameraSelector.DEFAULT_BACK_CAMERA
             val preview = Preview.Builder().build().also {
@@ -216,131 +202,10 @@ class CameraActivity : ComponentActivity() {
             )
             camera?.cameraControl?.enableTorch(flashOn && !frontCamera)
             flashButton.isEnabled = !frontCamera && camera?.cameraInfo?.hasFlashUnit() == true
-            status.text = if (NativeBridge.isAvailable) {
-                "LIVE VHS • initializing physical tape engine…"
-            } else {
-                "Native VHS engine unavailable."
-            }
+            status.text = "LIVE VHS GPU • initializing shader preview…"
         } catch (error: Exception) {
             status.text = "Camera unavailable: ${error.message ?: "unknown error"}"
         }
-    }
-
-    /**
-     * CameraX supplies YUV frames. Convert each frame to the engine's NTSC raster,
-     * feed the persistent native session, then show the returned (look-ahead delayed) frame.
-     */
-    /**
-     * CameraX YUV planes are copied to reusable staging buffers and sent to the
-     * GPU preview. The fragment shader performs YUV conversion and the live VHS
-     * treatment; the full Rust engine remains in the export pipeline.
-     */
-    private fun processLiveFrame(proxy: ImageProxy) {
-        val rotation = proxy.imageInfo.rotationDegrees
-        val uploadStart = SystemClock.elapsedRealtimeNanos()
-        try {
-            vhsPreviewView.submitFrame(proxy, rotation, frontCamera)
-        } catch (error: Exception) {
-            runOnUiThread {
-                status.text = "Live GPU preview failed: ${error.message ?: error.javaClass.simpleName}"
-            }
-        } finally {
-            proxy.close()
-        }
-        val uploadNanos = SystemClock.elapsedRealtimeNanos() - uploadStart
-
-        val now = SystemClock.elapsedRealtime()
-        if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
-        fpsFrameCount++
-        conversionNanosTotal += uploadNanos
-        val elapsed = now - fpsWindowStartMs
-        if (elapsed >= 1000L) {
-            val samples = fpsFrameCount.coerceAtLeast(1)
-            val fps = fpsFrameCount * 1000f / elapsed
-            val uploadMs = conversionNanosTotal / samples / 1_000_000f
-            fpsFrameCount = 0
-            conversionNanosTotal = 0L
-            fpsWindowStartMs = now
-            runOnUiThread {
-                status.text = "LIVE VHS GPU • ${String.format(Locale.US, "%.1f", fps)} FPS | Upload ${String.format(Locale.US, "%.1f", uploadMs)}ms"
-            }
-        }
-    }
-
-    private fun imageProxyToRgb24(proxy: ImageProxy, out: ByteArray): ByteArray {
-        require(proxy.format == ImageFormat.YUV_420_888) { "Camera did not provide YUV_420_888" }
-        val width = NativeBridge.WIDTH
-        val height = NativeBridge.HEIGHT
-        val crop = proxy.cropRect
-        val cropLeft = crop.left
-        val cropTop = crop.top
-        val cropWidth = crop.width()
-        val cropHeight = crop.height()
-        require(out.size >= width * height * 3) { "RGB staging buffer is too small" }
-
-        // Precompute horizontal sampling offsets only when the camera crop changes.
-        // This removes two integer divisions and repeated stride multiplication per pixel.
-        if (cropLeft != cachedCropLeft || cropTop != cachedCropTop ||
-            cropWidth != cachedCropWidth || cropHeight != cachedCropHeight
-        ) {
-            for (x in 0 until width) {
-                val sourceX = cropLeft + (x.toLong() * cropWidth / width).toInt()
-                yXOffsets[x] = sourceX
-                chromaXOffsets[x] = sourceX / 2
-            }
-            cachedCropLeft = cropLeft
-            cachedCropTop = cropTop
-            cachedCropWidth = cropWidth
-            cachedCropHeight = cropHeight
-        }
-
-        val yPlane = proxy.planes[0]
-        val uPlane = proxy.planes[1]
-        val vPlane = proxy.planes[2]
-        val yBuffer = yPlane.buffer
-        val uBuffer = uPlane.buffer
-        val vBuffer = vPlane.buffer
-        val yPosition = yBuffer.position()
-        val uPosition = uBuffer.position()
-        val vPosition = vBuffer.position()
-        val yRowStride = yPlane.rowStride
-        val uRowStride = uPlane.rowStride
-        val vRowStride = vPlane.rowStride
-        val yPixelStride = yPlane.pixelStride
-        val uPixelStride = uPlane.pixelStride
-        val vPixelStride = vPlane.pixelStride
-        var dst = 0
-
-        for (row in 0 until height) {
-            val sourceY = cropTop + (row.toLong() * cropHeight / height).toInt()
-            val yRow = yPosition + sourceY * yRowStride
-            val chromaY = sourceY shr 1
-            val uRow = uPosition + chromaY * uRowStride
-            val vRow = vPosition + chromaY * vRowStride
-            // U/V are shared by neighbouring luma pixels. Cache the last chroma
-            // sample so scaled output columns that map to the same source chroma
-            // coordinate do not perform duplicate ByteBuffer reads.
-            var cachedChromaX = -1
-            var cachedU = 128
-            var cachedV = 128
-            for (col in 0 until width) {
-                val sourceX = yXOffsets[col]
-                val yy = yBuffer.get(yRow + sourceX * yPixelStride).toInt() and 0xff
-                val chromaX = chromaXOffsets[col]
-                if (chromaX != cachedChromaX) {
-                    cachedU = uBuffer.get(uRow + chromaX * uPixelStride).toInt() and 0xff
-                    cachedV = vBuffer.get(vRow + chromaX * vPixelStride).toInt() and 0xff
-                    cachedChromaX = chromaX
-                }
-                val c = (yy - 16).coerceAtLeast(0)
-                val d = cachedU - 128
-                val e = cachedV - 128
-                out[dst++] = ((298 * c + 409 * e + 128) shr 8).coerceIn(0, 255).toByte()
-                out[dst++] = ((298 * c - 100 * d - 208 * e + 128) shr 8).coerceIn(0, 255).toByte()
-                out[dst++] = ((298 * c + 516 * d + 128) shr 8).coerceIn(0, 255).toByte()
-            }
-        }
-        return out
     }
 
     private fun takePhoto() {
@@ -410,10 +275,6 @@ class CameraActivity : ComponentActivity() {
     override fun onDestroy() {
         imageAnalysis?.clearAnalyzer()
         provider?.unbindAll()
-        liveExecutor.execute {
-            liveSession?.close()
-            liveSession = null
-        }
         liveExecutor.shutdown()
         super.onDestroy()
     }
