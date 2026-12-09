@@ -137,7 +137,7 @@ class MainActivity : Activity() {
         val camera = Button(this).apply {
             text = "OPEN CAMERA"
             setOnClickListener {
-                startActivity(Intent(this, CameraActivity::class.java))
+                startActivity(Intent(this@MainActivity, CameraActivity::class.java))
             }
         }
         render = Button(this).apply {
