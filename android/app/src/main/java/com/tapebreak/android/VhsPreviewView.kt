@@ -18,7 +18,6 @@ import kotlin.math.max
  * The detailed Rust tape simulator remains responsible for final exports.
  */
 internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
-    private val frameLock = Any()
     private val rendererImpl = VhsRenderer()
 
     init {
@@ -40,19 +39,19 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         val cw = (width + 1) / 2
         val ch = (height + 1) / 2
 
-        synchronized(frameLock) {
+        synchronized(rendererImpl.frameLock) {
             rendererImpl.ensureBuffers(width, height)
             copyPlane(
                 yPlane.buffer, yPlane.rowStride, yPlane.pixelStride,
-                rendererImpl.yData, width, height, 0, 0, width, height
+                rendererImpl.yData, width, height
             )
             copyPlane(
                 uPlane.buffer, uPlane.rowStride, uPlane.pixelStride,
-                rendererImpl.uData, cw, ch, 0, 0, cw, ch
+                rendererImpl.uData, cw, ch
             )
             copyPlane(
                 vPlane.buffer, vPlane.rowStride, vPlane.pixelStride,
-                rendererImpl.vData, cw, ch, 0, 0, cw, ch
+                rendererImpl.vData, cw, ch
             )
             rendererImpl.cropLeft = crop.left.toFloat() / width
             rendererImpl.cropTop = crop.top.toFloat() / height
@@ -71,11 +70,7 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         pixelStride: Int,
         destination: ByteArray,
         outputWidth: Int,
-        outputHeight: Int,
-        unusedX: Int,
-        unusedY: Int,
-        unusedWidth: Int,
-        unusedHeight: Int
+        outputHeight: Int
     ) {
         val base = source.position()
         var dst = 0
@@ -87,7 +82,8 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         }
     }
 
-    private class VhsRenderer : Renderer {
+    private class VhsRenderer : GLSurfaceView.Renderer {
+        val frameLock = Any()
         var yData = ByteArray(0)
         var uData = ByteArray(0)
         var vData = ByteArray(0)
@@ -106,6 +102,9 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         private var vUpload: ByteBuffer? = null
         private var textures = IntArray(3)
         private var program = 0
+        private var viewWidth = 1
+        private var viewHeight = 1
+        private var texturesAllocated = false
         private var positionHandle = 0
         private var texCoordHandle = 0
         private var cropHandle = 0
@@ -138,6 +137,7 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
             uUpload = ByteBuffer.allocateDirect(uData.size)
             vUpload = ByteBuffer.allocateDirect(vData.size)
             frameReady = false
+            texturesAllocated = false
         }
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -167,12 +167,14 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         }
 
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+            viewWidth = max(1, width)
+            viewHeight = max(1, height)
             GLES20.glViewport(0, 0, width, height)
         }
 
         override fun onDrawFrame(gl: GL10?) {
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            synchronized(frameLock) {
+            synchronized(rendererImpl.frameLock) {
                 if (frameReady && imageWidth > 0 && program != 0) {
                     uploadPlane(0, imageWidth, imageHeight, yData, yUpload!!)
                     uploadPlane(1, (imageWidth + 1) / 2, (imageHeight + 1) / 2, uData, uUpload!!)
@@ -181,6 +183,12 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
                 }
             }
             if (program == 0 || imageWidth == 0) return
+            if (!texturesAllocated) {
+                allocateTexture(0, imageWidth, imageHeight)
+                allocateTexture(1, (imageWidth + 1) / 2, (imageHeight + 1) / 2)
+                allocateTexture(2, (imageWidth + 1) / 2, (imageHeight + 1) / 2)
+                texturesAllocated = true
+            }
 
             GLES20.glUseProgram(program)
             vertexBuffer.position(0)
@@ -205,7 +213,7 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform1f(rotationHandle, quarterTurns)
             GLES20.glUniform1f(mirrorHandle, if (mirror) 1f else 0f)
             GLES20.glUniform1f(timeHandle, (SystemClock.elapsedRealtimeNanos() - startedAt) / 1_000_000_000f)
-            GLES20.glUniform2f(resolutionHandle, width.toFloat(), height.toFloat())
+            GLES20.glUniform2f(resolutionHandle, viewWidth.toFloat(), viewHeight.toFloat())
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GLES20.glDisableVertexAttribArray(positionHandle)
             GLES20.glDisableVertexAttribArray(texCoordHandle)
@@ -217,13 +225,15 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
             buffer.position(0)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + index)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[index])
-            if (index == 0) {
-                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, width, height, 0,
-                    GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buffer)
-            } else {
-                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, width, height, 0,
-                    GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buffer)
-            }
+            GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, width, height,
+                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buffer)
+        }
+
+        private fun allocateTexture(index: Int, width: Int, height: Int) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + index)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[index])
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, width, height, 0,
+                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, null)
         }
 
         private fun createProgram(vertex: String, fragment: String): Int {
