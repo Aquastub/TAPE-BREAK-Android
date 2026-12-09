@@ -208,6 +208,42 @@ class CameraActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * CameraX YUV planes are copied into reusable staging arrays. The GPU
+     * fragment shader performs YUV conversion and the real-time VHS treatment.
+     */
+    private fun processLiveFrame(proxy: ImageProxy) {
+        val rotation = proxy.imageInfo.rotationDegrees
+        val uploadStart = SystemClock.elapsedRealtimeNanos()
+        try {
+            vhsPreviewView.submitFrame(proxy, rotation, frontCamera)
+        } catch (error: Exception) {
+            runOnUiThread {
+                status.text = "Live GPU preview failed: ${error.message ?: error.javaClass.simpleName}"
+            }
+        } finally {
+            proxy.close()
+        }
+        val uploadNanos = SystemClock.elapsedRealtimeNanos() - uploadStart
+
+        val now = SystemClock.elapsedRealtime()
+        if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
+        fpsFrameCount++
+        conversionNanosTotal += uploadNanos
+        val elapsed = now - fpsWindowStartMs
+        if (elapsed >= 1000L) {
+            val samples = fpsFrameCount.coerceAtLeast(1)
+            val fps = fpsFrameCount * 1000f / elapsed
+            val uploadMs = conversionNanosTotal / samples / 1_000_000f
+            fpsFrameCount = 0
+            conversionNanosTotal = 0L
+            fpsWindowStartMs = now
+            runOnUiThread {
+                status.text = "LIVE VHS GPU • ${String.format(Locale.US, "%.1f", fps)} FPS | Upload ${String.format(Locale.US, "%.1f", uploadMs)}ms"
+            }
+        }
+    }
+
     private fun takePhoto() {
         val capture = imageCapture ?: return
         val values = ContentValues().apply {
