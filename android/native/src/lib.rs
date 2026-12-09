@@ -84,9 +84,14 @@ pub extern "system" fn Java_com_tapebreak_android_NativeBridge_nativeProcessFram
     };
 
     let frame_bytes = ACTIVE_W * ACTIVE_H * 3;
-    for chunk in bytes.chunks_exact(frame_bytes) {
-        let frame = Frame { w: ACTIVE_W, h: ACTIVE_H, rgb: chunk.to_vec() };
-        session.push(&frame);
+    if count == 1 {
+        // The common live-preview path can transfer the JNI input allocation straight into
+        // the session instead of copying it into a Frame and cloning it again in Session::push.
+        session.push_owned(Frame { w: ACTIVE_W, h: ACTIVE_H, rgb: bytes });
+    } else {
+        for chunk in bytes.chunks_exact(frame_bytes) {
+            session.push_owned(Frame { w: ACTIVE_W, h: ACTIVE_H, rgb: chunk.to_vec() });
+        }
     }
     if finish != JNI_FALSE {
         session.finish();
