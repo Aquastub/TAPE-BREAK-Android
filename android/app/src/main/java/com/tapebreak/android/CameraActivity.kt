@@ -48,6 +48,7 @@ class CameraActivity : ComponentActivity() {
     private lateinit var processButton: Button
     private val liveExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     @Volatile private var resetVhsSession = true
+    private val liveRgbBuffer = ByteArray(NativeBridge.WIDTH * NativeBridge.HEIGHT * 3)
     private var liveSession: NativeBridge.VhsSession? = null
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
@@ -56,7 +57,7 @@ class CameraActivity : ComponentActivity() {
     private var imageAnalysis: ImageAnalysis? = null
     private var recording: androidx.camera.video.Recording? = null
     private var lastVideoUri: Uri? = null
-    private var frontCamera = false
+    @Volatile private var frontCamera = false
     private var flashOn = false
 
     private val cameraPermission =
@@ -224,7 +225,7 @@ class CameraActivity : ComponentActivity() {
         }
         val rotation = proxy.imageInfo.rotationDegrees
         val rgb = try {
-            imageProxyToRgb24(proxy)
+            imageProxyToRgb24(proxy, liveRgbBuffer)
         } catch (error: Exception) {
             proxy.close()
             runOnUiThread { status.text = "Live frame conversion failed: ${error.message}" }
@@ -241,8 +242,7 @@ class CameraActivity : ComponentActivity() {
             val output = liveSession!!.process(rgb, 1, false)
             val frameBytes = NativeBridge.WIDTH * NativeBridge.HEIGHT * 3
             if (output.size >= frameBytes) {
-                val lastFrame = output.copyOfRange(output.size - frameBytes, output.size)
-                vhsPreviewView.submitFrame(lastFrame, rotation, frontCamera)
+                vhsPreviewView.submitFrame(output, output.size - frameBytes, rotation, frontCamera)
                 runOnUiThread {
                     if (status.text.toString().startsWith("LIVE VHS")) {
                         status.text = "LIVE VHS • physical engine active"
@@ -256,7 +256,7 @@ class CameraActivity : ComponentActivity() {
         }
     }
 
-    private fun imageProxyToRgb24(proxy: ImageProxy): ByteArray {
+    private fun imageProxyToRgb24(proxy: ImageProxy, out: ByteArray): ByteArray {
         require(proxy.format == ImageFormat.YUV_420_888) { "Camera did not provide YUV_420_888" }
         val width = NativeBridge.WIDTH
         val height = NativeBridge.HEIGHT
@@ -264,7 +264,7 @@ class CameraActivity : ComponentActivity() {
         val yPlane = proxy.planes[0]
         val uPlane = proxy.planes[1]
         val vPlane = proxy.planes[2]
-        val out = ByteArray(width * height * 3)
+        require(out.size >= width * height * 3) { "RGB staging buffer is too small" }
         var dst = 0
 
         for (row in 0 until height) {
