@@ -9,12 +9,13 @@ import android.graphics.RectF
 import android.view.View
 
 /**
- * Displays frames returned by the native VHS session.
- * The bitmap is reused to avoid allocating a new full-frame image on every analyzer callback.
+ * Displays native VHS frames. The bitmap and pixel staging array are reused
+ * so rendering does not allocate a full-frame IntArray on every camera callback.
  */
 internal class VhsPreviewView(context: Context) : View(context) {
     private val frameLock = Any()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val pixelBuffer = IntArray(NativeBridge.WIDTH * NativeBridge.HEIGHT)
     private var bitmap: Bitmap? = null
     @Volatile private var rotationDegrees = 0
     @Volatile private var mirror = false
@@ -24,28 +25,27 @@ internal class VhsPreviewView(context: Context) : View(context) {
         setLayerType(View.LAYER_TYPE_HARDWARE, null)
     }
 
-    fun submitFrame(rgb24: ByteArray, rotation: Int, mirrored: Boolean) {
+    fun submitFrame(rgb24: ByteArray, offset: Int, rotation: Int, mirrored: Boolean) {
         val width = NativeBridge.WIDTH
         val height = NativeBridge.HEIGHT
         val expected = width * height * 3
-        if (rgb24.size != expected) return
-
-        val pixels = IntArray(width * height)
-        var src = 0
-        for (i in pixels.indices) {
-            val r = rgb24[src++].toInt() and 0xff
-            val g = rgb24[src++].toInt() and 0xff
-            val b = rgb24[src++].toInt() and 0xff
-            pixels[i] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
-        }
+        if (offset < 0 || offset + expected > rgb24.size) return
 
         synchronized(frameLock) {
+            var src = offset
+            for (i in pixelBuffer.indices) {
+                val r = rgb24[src++].toInt() and 0xff
+                val g = rgb24[src++].toInt() and 0xff
+                val b = rgb24[src++].toInt() and 0xff
+                pixelBuffer[i] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+            }
+
             var target = bitmap
             if (target == null || target.width != width || target.height != height) {
                 target = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 bitmap = target
             }
-            target.setPixels(pixels, 0, width, 0, 0, width, height)
+            target.setPixels(pixelBuffer, 0, width, 0, 0, width, height)
             rotationDegrees = ((rotation % 360) + 360) % 360
             mirror = mirrored
         }
