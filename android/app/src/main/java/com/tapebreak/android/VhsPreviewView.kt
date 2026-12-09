@@ -65,6 +65,8 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         requestRender()
     }
 
+    fun renderedFrameCount(): Int = rendererImpl.renderedFrames
+
     private fun copyPlane(
         source: ByteBuffer,
         rowStride: Int,
@@ -95,6 +97,7 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         var rotation = 0
         var mirror = false
         var frameReady = false
+        @Volatile var renderedFrames = 0
 
         private var imageWidth = 0
         private var imageHeight = 0
@@ -216,6 +219,7 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform1f(timeHandle, (SystemClock.elapsedRealtimeNanos() - startedAt) / 1_000_000_000f)
             GLES20.glUniform2f(resolutionHandle, viewWidth.toFloat(), viewHeight.toFloat())
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            renderedFrames++
             GLES20.glDisableVertexAttribArray(positionHandle)
             GLES20.glDisableVertexAttribArray(texCoordHandle)
         }
