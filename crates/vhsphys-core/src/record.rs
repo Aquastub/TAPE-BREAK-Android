@@ -198,8 +198,11 @@ fn upsample_range(x: &[f32], k0: usize, k1: usize, out: &mut Vec<f32>) {
     out.reserve(k1.saturating_sub(k0) * OS);
     let n = x.len();
     for k in k0..k1 {
-        let g = |j: i64| x[j.clamp(0, n as i64 - 1) as usize];
-        let (p0, p1, p2, p3) = (g(k as i64 - 1), x[k], g(k as i64 + 1), g(k as i64 + 2));
+        // Resolve edge clamping once per baseband sample, not inside the interpolation helper.
+        let p0 = if k == 0 { x[0] } else { x[k - 1] };
+        let p1 = x[k];
+        let p2 = if k + 1 < n { x[k + 1] } else { x[n - 1] };
+        let p3 = if k + 2 < n { x[k + 2] } else { x[n - 1] };
         out.push(p1);
         for j in 1..OS {
             out.push(cubic(p0, p1, p2, p3, j as f32 / OS as f32));
