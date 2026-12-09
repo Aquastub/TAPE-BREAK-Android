@@ -342,15 +342,24 @@ class CameraActivity : ComponentActivity() {
             val chromaY = sourceY shr 1
             val uRow = uPosition + chromaY * uRowStride
             val vRow = vPosition + chromaY * vRowStride
+            // U/V are shared by neighbouring luma pixels. Cache the last chroma
+            // sample so scaled output columns that map to the same source chroma
+            // coordinate do not perform duplicate ByteBuffer reads.
+            var cachedChromaX = -1
+            var cachedU = 128
+            var cachedV = 128
             for (col in 0 until width) {
                 val sourceX = yXOffsets[col]
                 val yy = yBuffer.get(yRow + sourceX * yPixelStride).toInt() and 0xff
                 val chromaX = chromaXOffsets[col]
-                val uu = uBuffer.get(uRow + chromaX * uPixelStride).toInt() and 0xff
-                val vv = vBuffer.get(vRow + chromaX * vPixelStride).toInt() and 0xff
+                if (chromaX != cachedChromaX) {
+                    cachedU = uBuffer.get(uRow + chromaX * uPixelStride).toInt() and 0xff
+                    cachedV = vBuffer.get(vRow + chromaX * vPixelStride).toInt() and 0xff
+                    cachedChromaX = chromaX
+                }
                 val c = (yy - 16).coerceAtLeast(0)
-                val d = uu - 128
-                val e = vv - 128
+                val d = cachedU - 128
+                val e = cachedV - 128
                 out[dst++] = ((298 * c + 409 * e + 128) shr 8).coerceIn(0, 255).toByte()
                 out[dst++] = ((298 * c - 100 * d - 208 * e + 128) shr 8).coerceIn(0, 255).toByte()
                 out[dst++] = ((298 * c + 516 * d + 128) shr 8).coerceIn(0, 255).toByte()
