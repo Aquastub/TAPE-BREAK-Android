@@ -27,6 +27,7 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         setRenderer(rendererImpl)
         renderMode = RENDERMODE_WHEN_DIRTY
         setZOrderOnTop(false)
+        setZOrderMediaOverlay(true)
     }
 
     fun submitFrame(proxy: ImageProxy, rotation: Int, mirrored: Boolean) {
@@ -174,20 +175,20 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
 
         override fun onDrawFrame(gl: GL10?) {
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            synchronized(rendererImpl.frameLock) {
-                if (frameReady && imageWidth > 0 && program != 0) {
-                    uploadPlane(0, imageWidth, imageHeight, yData, yUpload!!)
-                    uploadPlane(1, (imageWidth + 1) / 2, (imageHeight + 1) / 2, uData, uUpload!!)
-                    uploadPlane(2, (imageWidth + 1) / 2, (imageHeight + 1) / 2, vData, vUpload!!)
-                    frameReady = false
-                }
-            }
             if (program == 0 || imageWidth == 0) return
             if (!texturesAllocated) {
                 allocateTexture(0, imageWidth, imageHeight)
                 allocateTexture(1, (imageWidth + 1) / 2, (imageHeight + 1) / 2)
                 allocateTexture(2, (imageWidth + 1) / 2, (imageHeight + 1) / 2)
                 texturesAllocated = true
+            }
+            synchronized(frameLock) {
+                if (frameReady) {
+                    uploadPlane(0, imageWidth, imageHeight, yData, yUpload!!)
+                    uploadPlane(1, (imageWidth + 1) / 2, (imageHeight + 1) / 2, uData, uUpload!!)
+                    uploadPlane(2, (imageWidth + 1) / 2, (imageHeight + 1) / 2, vData, vUpload!!)
+                    frameReady = false
+                }
             }
 
             GLES20.glUseProgram(program)
