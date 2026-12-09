@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Size
 import android.view.Gravity
@@ -59,6 +60,8 @@ class CameraActivity : ComponentActivity() {
     private var lastVideoUri: Uri? = null
     @Volatile private var frontCamera = false
     private var flashOn = false
+    private var fpsWindowStartMs = 0L
+    private var fpsFrameCount = 0
 
     private val cameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -243,9 +246,17 @@ class CameraActivity : ComponentActivity() {
             val frameBytes = NativeBridge.WIDTH * NativeBridge.HEIGHT * 3
             if (output.size >= frameBytes) {
                 vhsPreviewView.submitFrame(output, output.size - frameBytes, rotation, frontCamera)
-                runOnUiThread {
-                    if (status.text.toString().startsWith("LIVE VHS")) {
-                        status.text = "LIVE VHS • physical engine active"
+                // Keep UI work out of the per-frame hot path. Publish one FPS update per second.
+                val now = SystemClock.elapsedRealtime()
+                if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
+                fpsFrameCount++
+                val elapsed = now - fpsWindowStartMs
+                if (elapsed >= 1000L) {
+                    val fps = fpsFrameCount * 1000f / elapsed
+                    fpsFrameCount = 0
+                    fpsWindowStartMs = now
+                    runOnUiThread {
+                        status.text = "LIVE VHS • ${String.format(Locale.US, "%.1f", fps)} FPS • physical engine active"
                     }
                 }
             }
