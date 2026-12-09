@@ -62,6 +62,9 @@ class CameraActivity : ComponentActivity() {
     private var flashOn = false
     private var fpsWindowStartMs = 0L
     private var fpsFrameCount = 0
+    private var conversionNanosTotal = 0L
+    private var nativeNanosTotal = 0L
+    private var displayNanosTotal = 0L
 
     private val cameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -227,6 +230,7 @@ class CameraActivity : ComponentActivity() {
             return
         }
         val rotation = proxy.imageInfo.rotationDegrees
+        val conversionStart = SystemClock.elapsedRealtimeNanos()
         val rgb = try {
             imageProxyToRgb24(proxy, liveRgbBuffer)
         } catch (error: Exception) {
@@ -234,6 +238,7 @@ class CameraActivity : ComponentActivity() {
             runOnUiThread { status.text = "Live frame conversion failed: ${error.message}" }
             return
         }
+        val conversionNanos = SystemClock.elapsedRealtimeNanos() - conversionStart
         proxy.close()
 
         try {
@@ -242,21 +247,35 @@ class CameraActivity : ComponentActivity() {
                 liveSession = NativeBridge.createSession()
                 resetVhsSession = false
             }
+            val nativeStart = SystemClock.elapsedRealtimeNanos()
             val output = liveSession!!.process(rgb, 1, false)
+            val nativeNanos = SystemClock.elapsedRealtimeNanos() - nativeStart
             val frameBytes = NativeBridge.WIDTH * NativeBridge.HEIGHT * 3
             if (output.size >= frameBytes) {
+                val displayStart = SystemClock.elapsedRealtimeNanos()
                 vhsPreviewView.submitFrame(output, output.size - frameBytes, rotation, frontCamera)
+                val displayNanos = SystemClock.elapsedRealtimeNanos() - displayStart
                 // Keep UI work out of the per-frame hot path. Publish one FPS update per second.
                 val now = SystemClock.elapsedRealtime()
                 if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
                 fpsFrameCount++
+                conversionNanosTotal += conversionNanos
+                nativeNanosTotal += nativeNanos
+                displayNanosTotal += displayNanos
                 val elapsed = now - fpsWindowStartMs
                 if (elapsed >= 1000L) {
+                    val samples = fpsFrameCount.coerceAtLeast(1)
                     val fps = fpsFrameCount * 1000f / elapsed
+                    val conversionMs = conversionNanosTotal / samples / 1_000_000f
+                    val nativeMs = nativeNanosTotal / samples / 1_000_000f
+                    val displayMs = displayNanosTotal / samples / 1_000_000f
                     fpsFrameCount = 0
+                    conversionNanosTotal = 0L
+                    nativeNanosTotal = 0L
+                    displayNanosTotal = 0L
                     fpsWindowStartMs = now
                     runOnUiThread {
-                        status.text = "LIVE VHS • ${String.format(Locale.US, "%.1f", fps)} FPS • physical engine active"
+                        status.text = "LIVE VHS • ${String.format(Locale.US, "%.1f", fps)} FPS | YUV ${String.format(Locale.US, "%.0f", conversionMs)}ms • VHS ${String.format(Locale.US, "%.0f", nativeMs)}ms • UI ${String.format(Locale.US, "%.0f", displayMs)}ms"
                     }
                 }
             }
