@@ -50,6 +50,12 @@ class CameraActivity : ComponentActivity() {
     private val liveExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     @Volatile private var resetVhsSession = true
     private val liveRgbBuffer = ByteArray(NativeBridge.WIDTH * NativeBridge.HEIGHT * 3)
+    private val yXOffsets = IntArray(NativeBridge.WIDTH)
+    private val chromaXOffsets = IntArray(NativeBridge.WIDTH)
+    private var cachedCropLeft = -1
+    private var cachedCropTop = -1
+    private var cachedCropWidth = -1
+    private var cachedCropHeight = -1
     private var liveSession: NativeBridge.VhsSession? = null
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
@@ -291,19 +297,57 @@ class CameraActivity : ComponentActivity() {
         val width = NativeBridge.WIDTH
         val height = NativeBridge.HEIGHT
         val crop = proxy.cropRect
+        val cropLeft = crop.left
+        val cropTop = crop.top
+        val cropWidth = crop.width()
+        val cropHeight = crop.height()
+        require(out.size >= width * height * 3) { "RGB staging buffer is too small" }
+
+        // Precompute horizontal sampling offsets only when the camera crop changes.
+        // This removes two integer divisions and repeated stride multiplication per pixel.
+        if (cropLeft != cachedCropLeft || cropTop != cachedCropTop ||
+            cropWidth != cachedCropWidth || cropHeight != cachedCropHeight
+        ) {
+            for (x in 0 until width) {
+                val sourceX = cropLeft + (x.toLong() * cropWidth / width).toInt()
+                yXOffsets[x] = sourceX
+                chromaXOffsets[x] = sourceX / 2
+            }
+            cachedCropLeft = cropLeft
+            cachedCropTop = cropTop
+            cachedCropWidth = cropWidth
+            cachedCropHeight = cropHeight
+        }
+
         val yPlane = proxy.planes[0]
         val uPlane = proxy.planes[1]
         val vPlane = proxy.planes[2]
-        require(out.size >= width * height * 3) { "RGB staging buffer is too small" }
+        val yBuffer = yPlane.buffer
+        val uBuffer = uPlane.buffer
+        val vBuffer = vPlane.buffer
+        val yPosition = yBuffer.position()
+        val uPosition = uBuffer.position()
+        val vPosition = vBuffer.position()
+        val yRowStride = yPlane.rowStride
+        val uRowStride = uPlane.rowStride
+        val vRowStride = vPlane.rowStride
+        val yPixelStride = yPlane.pixelStride
+        val uPixelStride = uPlane.pixelStride
+        val vPixelStride = vPlane.pixelStride
         var dst = 0
 
         for (row in 0 until height) {
-            val sy = crop.top + (row.toLong() * crop.height() / height).toInt()
+            val sourceY = cropTop + (row.toLong() * cropHeight / height).toInt()
+            val yRow = yPosition + sourceY * yRowStride
+            val chromaY = sourceY shr 1
+            val uRow = uPosition + chromaY * uRowStride
+            val vRow = vPosition + chromaY * vRowStride
             for (col in 0 until width) {
-                val sx = crop.left + (col.toLong() * crop.width() / width).toInt()
-                val yy = planeSample(yPlane.buffer, yPlane.rowStride, yPlane.pixelStride, sx, sy)
-                val uu = planeSample(uPlane.buffer, uPlane.rowStride, uPlane.pixelStride, sx / 2, sy / 2)
-                val vv = planeSample(vPlane.buffer, vPlane.rowStride, vPlane.pixelStride, sx / 2, sy / 2)
+                val sourceX = yXOffsets[col]
+                val yy = yBuffer.get(yRow + sourceX * yPixelStride).toInt() and 0xff
+                val chromaX = chromaXOffsets[col]
+                val uu = uBuffer.get(uRow + chromaX * uPixelStride).toInt() and 0xff
+                val vv = vBuffer.get(vRow + chromaX * vPixelStride).toInt() and 0xff
                 val c = (yy - 16).coerceAtLeast(0)
                 val d = uu - 128
                 val e = vv - 128
@@ -313,17 +357,6 @@ class CameraActivity : ComponentActivity() {
             }
         }
         return out
-    }
-
-    private fun planeSample(
-        buffer: ByteBuffer,
-        rowStride: Int,
-        pixelStride: Int,
-        x: Int,
-        y: Int
-    ): Int {
-        val index = buffer.position() + y * rowStride + x * pixelStride
-        return buffer.get(index).toInt() and 0xff
     }
 
     private fun takePhoto() {
