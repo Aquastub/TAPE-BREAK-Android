@@ -159,8 +159,9 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
             .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(vertices).position(0) }
 
         fun ensureBuffers(width: Int, height: Int) {
-            if (width == imageWidth && height == imageHeight) return
-            imageWidth = width
+            synchronized(frameLock) {
+                if (width == imageWidth && height == imageHeight) return
+                imageWidth = width
             imageHeight = height
             val cw = (width + 1) / 2
             val ch = (height + 1) / 2
@@ -173,8 +174,9 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
             yUpload = ByteBuffer.allocateDirect(yData.size)
             uUpload = ByteBuffer.allocateDirect(uData.size)
             vUpload = ByteBuffer.allocateDirect(vData.size)
-            frameReady = false
-            texturesAllocated = false
+                frameReady = false
+                texturesAllocated = false
+            }
         }
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
