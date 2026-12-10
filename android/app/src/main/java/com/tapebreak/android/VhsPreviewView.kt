@@ -362,8 +362,8 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
                     float fringe = 1.4 / uResolution.x;
                     float redY = texture2D(uY, clamp(p + vec2(fringe, 0.0), 0.001, 0.999)).r;
                     float blueY = texture2D(uY, clamp(p - vec2(fringe, 0.0), 0.001, 0.999)).r;
-                    float red = yuvToRgb(redY, u, v).r;
-                    float blue = yuvToRgb(blueY, u, v).b;
+                    float red = clamp(1.1643 * (redY - 0.0625) + 1.5958 * v, 0.0, 1.0);
+                    float blue = clamp(1.1643 * (blueY - 0.0625) + 2.0172 * u, 0.0, 1.0);
                     vec3 color = vec3(red, base.g, blue);
 
                     float scan = 0.94 + 0.06 * sin(line * 3.14159265);
