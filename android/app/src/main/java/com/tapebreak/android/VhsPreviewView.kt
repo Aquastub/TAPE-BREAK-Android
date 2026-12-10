@@ -40,20 +40,33 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         val cw = (width + 1) / 2
         val ch = (height + 1) / 2
 
+        rendererImpl.ensureBuffers(width, height)
+
+        // Fill the back buffers without holding the GL thread's upload lock.
+        // The renderer keeps reading the front buffers while this copy runs.
+        copyPlane(
+            yPlane.buffer, yPlane.rowStride, yPlane.pixelStride,
+            rendererImpl.stagingYData, width, height
+        )
+        copyPlane(
+            uPlane.buffer, uPlane.rowStride, uPlane.pixelStride,
+            rendererImpl.stagingUData, cw, ch
+        )
+        copyPlane(
+            vPlane.buffer, vPlane.rowStride, vPlane.pixelStride,
+            rendererImpl.stagingVData, cw, ch
+        )
+
         synchronized(rendererImpl.frameLock) {
-            rendererImpl.ensureBuffers(width, height)
-            copyPlane(
-                yPlane.buffer, yPlane.rowStride, yPlane.pixelStride,
-                rendererImpl.yData, width, height
-            )
-            copyPlane(
-                uPlane.buffer, uPlane.rowStride, uPlane.pixelStride,
-                rendererImpl.uData, cw, ch
-            )
-            copyPlane(
-                vPlane.buffer, vPlane.rowStride, vPlane.pixelStride,
-                rendererImpl.vData, cw, ch
-            )
+            val oldY = rendererImpl.yData
+            rendererImpl.yData = rendererImpl.stagingYData
+            rendererImpl.stagingYData = oldY
+            val oldU = rendererImpl.uData
+            rendererImpl.uData = rendererImpl.stagingUData
+            rendererImpl.stagingUData = oldU
+            val oldV = rendererImpl.vData
+            rendererImpl.vData = rendererImpl.stagingVData
+            rendererImpl.stagingVData = oldV
             rendererImpl.cropLeft = crop.left.toFloat() / width
             rendererImpl.cropTop = crop.top.toFloat() / height
             rendererImpl.cropWidth = crop.width().toFloat() / width
@@ -76,11 +89,25 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         outputHeight: Int
     ) {
         val base = source.position()
+        if (pixelStride == 1 && rowStride == outputWidth) {
+            val src = source.duplicate()
+            src.position(base)
+            src.limit(base + outputWidth * outputHeight)
+            src.get(destination, 0, outputWidth * outputHeight)
+            return
+        }
         var dst = 0
         for (row in 0 until outputHeight) {
             val rowStart = base + row * rowStride
-            for (column in 0 until outputWidth) {
-                destination[dst++] = source.get(rowStart + column * pixelStride)
+            if (pixelStride == 1) {
+                val src = source.duplicate()
+                src.position(rowStart)
+                src.get(destination, dst, outputWidth)
+                dst += outputWidth
+            } else {
+                for (column in 0 until outputWidth) {
+                    destination[dst++] = source.get(rowStart + column * pixelStride)
+                }
             }
         }
     }
@@ -90,6 +117,9 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
         var yData = ByteArray(0)
         var uData = ByteArray(0)
         var vData = ByteArray(0)
+        var stagingYData = ByteArray(0)
+        var stagingUData = ByteArray(0)
+        var stagingVData = ByteArray(0)
         var cropLeft = 0f
         var cropTop = 0f
         var cropWidth = 1f
@@ -137,6 +167,9 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
             yData = ByteArray(width * height)
             uData = ByteArray(cw * ch)
             vData = ByteArray(cw * ch)
+            stagingYData = ByteArray(width * height)
+            stagingUData = ByteArray(cw * ch)
+            stagingVData = ByteArray(cw * ch)
             yUpload = ByteBuffer.allocateDirect(yData.size)
             uUpload = ByteBuffer.allocateDirect(uData.size)
             vUpload = ByteBuffer.allocateDirect(vData.size)
