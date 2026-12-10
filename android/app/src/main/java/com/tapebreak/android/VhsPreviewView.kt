@@ -218,14 +218,17 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
                 allocateTexture(2, (imageWidth + 1) / 2, (imageHeight + 1) / 2)
                 texturesAllocated = true
             }
+            var hasFrame = false
             synchronized(frameLock) {
                 if (frameReady) {
                     uploadPlane(0, imageWidth, imageHeight, yData, yUpload!!)
                     uploadPlane(1, (imageWidth + 1) / 2, (imageHeight + 1) / 2, uData, uUpload!!)
                     uploadPlane(2, (imageWidth + 1) / 2, (imageHeight + 1) / 2, vData, vUpload!!)
                     frameReady = false
+                    hasFrame = true
                 }
             }
+            if (!hasFrame) return
 
             GLES20.glUseProgram(program)
             vertexBuffer.position(0)
@@ -326,10 +329,7 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
                     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
                 }
 
-                vec3 sampleVideo(vec2 uv) {
-                    float y = texture2D(uY, uv).r;
-                    float u = texture2D(uU, uv).r - 0.5;
-                    float v = texture2D(uV, uv).r - 0.5;
+                vec3 yuvToRgb(float y, float u, float v) {
                     float luma = 1.1643 * (y - 0.0625);
                     return clamp(vec3(
                         luma + 1.5958 * v,
@@ -351,10 +351,17 @@ internal class VhsPreviewView(context: Context) : GLSurfaceView(context) {
                     jitter += (noise(vec2(line, floor(uTime * 12.0))) - 0.5) * 0.0012;
                     p.x = clamp(p.x + jitter, 0.001, 0.999);
 
-                    vec3 base = sampleVideo(p);
-                    vec2 chromaOffset = vec2(1.4 / uResolution.x, 0.0);
-                    float red = sampleVideo(clamp(p + chromaOffset, 0.001, 0.999)).r;
-                    float blue = sampleVideo(clamp(p - chromaOffset, 0.001, 0.999)).b;
+                    // Reuse the center chroma and offset only luma for color bleed.
+                    // Five texture reads instead of nine on the live-preview hot path.
+                    float y = texture2D(uY, p).r;
+                    float u = texture2D(uU, p).r - 0.5;
+                    float v = texture2D(uV, p).r - 0.5;
+                    vec3 base = yuvToRgb(y, u, v);
+                    float fringe = 1.4 / uResolution.x;
+                    float redY = texture2D(uY, clamp(p + vec2(fringe, 0.0), 0.001, 0.999)).r;
+                    float blueY = texture2D(uY, clamp(p - vec2(fringe, 0.0), 0.001, 0.999)).r;
+                    float red = yuvToRgb(redY, u, v).r;
+                    float blue = yuvToRgb(blueY, u, v).b;
                     vec3 color = vec3(red, base.g, blue);
 
                     float scan = 0.94 + 0.06 * sin(line * 3.14159265);
